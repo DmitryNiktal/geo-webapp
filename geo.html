@@ -101,15 +101,6 @@
       color: var(--text-secondary);
     }
 
-    label {
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--text-secondary);
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
-    }
-
-    select,
     button {
       font: inherit;
       border-radius: 12px;
@@ -121,7 +112,6 @@
       transition: transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
 
-    select:focus-visible,
     button:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
@@ -217,46 +207,8 @@
       white-space: pre-wrap;
     }
 
-    .org-selector {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .org-extra {
-      border-radius: 12px;
-      padding: 12px 14px;
-      background: rgba(255, 255, 255, 0.06);
-      font-size: 13px;
-      color: var(--text-secondary);
-      line-height: 1.5;
-    }
-
-    .org-extra strong {
-      color: var(--text-primary);
-    }
-
-    .pill-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      font-size: 13px;
-    }
-
-    .pill {
-      padding: 6px 12px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-    }
-
     .hidden {
       display: none !important;
-    }
-
-    footer {
-      font-size: 12px;
-      line-height: 1.6;
-      color: var(--text-secondary);
     }
 
     .toast {
@@ -285,22 +237,12 @@
   <header>
     <h1>📍 Отправка координат</h1>
     <p class="description">
-      Страница автоматически отправляет координаты мастера в Telegram-бота выбранной организации. Разрешите доступ к геопозиции и оставьте вкладку открытой — обновления будут отправляться при смещении на 50 метров или каждые 5 минут.
+      Страница автоматически отправляет координаты мастера в Telegram-бот того филиала, из которого она открыта. Разрешите доступ к геопозиции и оставьте вкладку открытой — обновления будут отправляться при смещении на 50 метров или каждые 5 минут.
     </p>
   </header>
 
   <section class="card" id="org-card">
-    <h2>Организация <span id="org-id"></span></h2>
-    <div class="org-selector">
-      <label for="org">Выберите организацию</label>
-      <select id="org"></select>
-      <div class="org-extra" id="org-extra"></div>
-    </div>
-    <div class="pill-list">
-      <div class="pill" id="bot-name"></div>
-      <div class="pill" id="bot-base"></div>
-      <div class="pill" id="bot-contact"></div>
-    </div>
+    <h2>Организация <span id="org-title"></span></h2>
   </section>
 
   <section class="card">
@@ -327,7 +269,6 @@
     <div class="actions">
       <button id="start-btn" class="primary">Запустить отправку</button>
       <button id="stop-btn" class="secondary" disabled>Остановить</button>
-      <button id="refresh-org-btn" class="secondary">Обновить данные организации</button>
     </div>
   </section>
 
@@ -335,12 +276,6 @@
     <h2>Журнал событий</h2>
     <div class="log" id="log"></div>
   </section>
-
-  <footer>
-    <p>
-      Подсказка: при смене организации сформируйте отдельную кнопку в боте, добавив параметр <code>?org=&lt;id&gt;</code> к ссылке на страницу. Это позволит использовать одного и того же WebApp для разных ботoв и баз данных без дублирования кода.
-    </p>
-  </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -370,25 +305,24 @@
     };
 
     const DEFAULT_ORG_ID = "volgograd";
+    const BOT_ID_TO_ORG_ID = {
+      "7188820724": "volgograd",
+      "8273174997": "volzhskiy",
+    };
 
     const state = {
-      org: ORGANIZATIONS[DEFAULT_ORG_ID],
+      org: null,
       watchId: null,
       lastSentAt: null,
       lastCoords: null,
+      lastSkipNoticeAt: null,
       isActive: false,
     };
 
     const elements = {
-      orgSelect: document.getElementById("org"),
-      orgId: document.getElementById("org-id"),
-      orgExtra: document.getElementById("org-extra"),
-      botName: document.getElementById("bot-name"),
-      botBase: document.getElementById("bot-base"),
-      botContact: document.getElementById("bot-contact"),
+      orgTitle: document.getElementById("org-title"),
       startBtn: document.getElementById("start-btn"),
       stopBtn: document.getElementById("stop-btn"),
-      refreshOrgBtn: document.getElementById("refresh-org-btn"),
       statusBadge: document.getElementById("status-badge"),
       lastSync: document.getElementById("last-sync"),
       lastCoords: document.getElementById("last-coords"),
@@ -412,33 +346,37 @@
       logMessage("🤖 Соединение с Telegram установлено.");
     }
 
-    function populateOrganizations() {
-      const orgIds = Object.keys(ORGANIZATIONS);
-      for (const id of orgIds) {
-        const option = document.createElement("option");
-        option.value = id;
-        option.textContent = ORGANIZATIONS[id].title;
-        elements.orgSelect.appendChild(option);
+    function resolveOrganizationId() {
+      const botIdRaw = telegram?.initDataUnsafe?.bot?.id;
+      const botId = botIdRaw != null ? String(botIdRaw) : null;
+      if (botId && BOT_ID_TO_ORG_ID[botId]) {
+        return BOT_ID_TO_ORG_ID[botId];
+      }
+      const startParam = telegram?.initDataUnsafe?.start_param;
+      if (startParam && ORGANIZATIONS[startParam]) {
+        return startParam;
       }
       const queryOrg = new URLSearchParams(window.location.search).get("org");
-      setOrganization(queryOrg && ORGANIZATIONS[queryOrg] ? queryOrg : DEFAULT_ORG_ID, {
-        silent: true,
-      });
+      if (queryOrg && ORGANIZATIONS[queryOrg]) {
+        return queryOrg;
+      }
+      return DEFAULT_ORG_ID;
     }
 
     function setOrganization(orgId, { silent = false } = {}) {
       const organization = ORGANIZATIONS[orgId] ?? ORGANIZATIONS[DEFAULT_ORG_ID];
       state.org = organization;
-      elements.orgSelect.value = organization.id;
-      elements.orgId.textContent = organization.id;
-      elements.orgExtra.textContent = organization.notes;
-      elements.botName.textContent = `Бот: ${organization.botName}`;
-      elements.botBase.textContent = `База: ${organization.database}`;
-      elements.botContact.textContent = `Контакты: ${organization.contact}`;
+      elements.orgTitle.textContent = organization.title;
       if (!silent) {
-        logMessage(`🏢 Вы выбрали организацию: ${organization.title}`);
-        showToast(`Организация изменена: ${organization.title}`);
+        logMessage(`🏢 Организация выбрана: ${organization.title}`);
+        showToast(`Организация: ${organization.title}`);
       }
+    }
+
+    function initOrganization() {
+      const resolvedId = resolveOrganizationId();
+      setOrganization(resolvedId, { silent: true });
+      logMessage(`🏢 Организация определена автоматически: ${state.org.title}`);
     }
 
     function ensureGeolocationSupport() {
@@ -470,6 +408,7 @@
       state.isActive = true;
       state.lastSentAt = null;
       state.lastCoords = null;
+      state.lastSkipNoticeAt = null;
       elements.startBtn.disabled = true;
       elements.stopBtn.disabled = false;
       setStatus("active", "Отправка координат запущена");
@@ -484,6 +423,7 @@
       state.isActive = false;
       elements.startBtn.disabled = false;
       elements.stopBtn.disabled = true;
+      state.lastSkipNoticeAt = null;
       setStatus("idle", "Отправка остановлена");
       if (notifyTelegram) {
         sendPayload({ action: "stop" });
@@ -493,12 +433,28 @@
 
     function onLocationUpdate(position) {
       const { latitude, longitude, accuracy, heading, speed } = position.coords;
-      const sentAt = new Date();
       const timestamp = position.timestamp ?? Date.now();
 
-      const coords = { latitude, longitude };
+      if (!shouldSend(position)) {
+        const now = Date.now();
+        if (!state.lastSkipNoticeAt || now - state.lastSkipNoticeAt >= 60_000) {
+          logMessage(
+            "ℹ️ Координаты получены, но условия отправки (5 минут или 50 метров) ещё не выполнены."
+          );
+          state.lastSkipNoticeAt = now;
+        }
+        return;
+      }
+
+      const sentAt = new Date();
+      state.lastSentAt = sentAt;
+      state.lastCoords = { latitude, longitude };
+      state.lastSkipNoticeAt = null;
+
+      const accuracyValue = Number.isFinite(accuracy) ? Math.round(accuracy) : null;
+
       elements.lastCoords.textContent = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
-      elements.lastAccuracy.textContent = accuracy ? `${Math.round(accuracy)} м` : "—";
+      elements.lastAccuracy.textContent = accuracyValue != null ? `${accuracyValue} м` : "—";
       if (speed != null) {
         const kmh = Math.max(speed * 3.6, 0).toFixed(1);
         const headingText = Number.isFinite(heading) ? `${Math.round(heading)}°` : "—";
@@ -507,13 +463,6 @@
         elements.lastMotion.textContent = "—";
       }
       elements.lastSync.textContent = sentAt.toLocaleTimeString();
-
-      if (!shouldSend(position)) {
-        return;
-      }
-
-      state.lastSentAt = sentAt;
-      state.lastCoords = { latitude, longitude };
 
       sendPayload({
         action: "start",
@@ -527,10 +476,9 @@
         },
         sent_at: sentAt.toISOString(),
       });
+      const accuracyLog = accuracyValue != null ? `±${accuracyValue} м` : "без указания точности";
       logMessage(
-        `✅ Отправлены координаты ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (±${Math.round(
-          accuracy ?? 0
-        )} м)`
+        `✅ Отправлены координаты ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (${accuracyLog})`
       );
     }
 
@@ -613,30 +561,8 @@
       setTimeout(() => toast.classList.remove("visible"), 2500);
     }
 
-    function refreshOrgInfo() {
-      const queryOrg = new URLSearchParams(window.location.search).get("org");
-      if (!queryOrg || !ORGANIZATIONS[queryOrg]) {
-        showToast("В ссылке не указан параметр org. Используется выбор из списка.");
-        return;
-      }
-      setOrganization(queryOrg);
-    }
-
-    elements.orgSelect.addEventListener("change", (event) => {
-      const { value } = event.target;
-      const wasActive = state.isActive;
-      if (wasActive) {
-        stopSharing({ notifyTelegram: true });
-      }
-      setOrganization(value);
-      if (wasActive) {
-        setTimeout(() => startSharing(), 300);
-      }
-    });
-
     elements.startBtn.addEventListener("click", startSharing);
     elements.stopBtn.addEventListener("click", () => stopSharing({ notifyTelegram: true }));
-    elements.refreshOrgBtn.addEventListener("click", refreshOrgInfo);
 
     window.addEventListener("beforeunload", () => {
       if (state.isActive) {
@@ -649,7 +575,7 @@
     });
 
     initTelegram();
-    populateOrganizations();
+    initOrganization();
   </script>
 </body>
 </html>
